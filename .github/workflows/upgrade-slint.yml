@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: '23 5 * * *'
   workflow_dispatch:
+  # A merged upgrade (or any other new version) is published without waiting for the daily run.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -109,6 +112,7 @@ jobs:
           UIPROBE: ${{ needs.verify.outputs.uiprobe }}
           SLINT: ${{ needs.verify.outputs.slint }}
           AUTO_MERGE: ${{ vars.SLINT_UPGRADE_AUTO_MERGE }}
+          PUBLISH: ${{ vars.CRATES_IO_PUBLISH }}
         run: |
           base_head=$(git ls-remote --exit-code origin "refs/heads/$BASE" | cut -f1)
           if [[ "$base_head" != "$GITHUB_SHA" ]]; then
@@ -125,11 +129,63 @@ jobs:
           head=$(git rev-parse "$BRANCH")
           git push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
           if [[ -z "$pr" ]]; then
+            if [[ "$PUBLISH" == true ]]; then
+              publishing="Merging it publishes uiprobe $UIPROBE to crates.io."
+            else
+              publishing="Publishing to crates.io is manual."
+            fi
             pr=$(gh pr create --base "$BASE" --head "$BRANCH" \
               --title "Update uiprobe to $UIPROBE for Slint $SLINT" \
-              --body "The workspace checks passed on this commit. Publishing to crates.io is manual.")
+              --body "The workspace checks passed on this commit. $publishing")
           fi
           echo "$pr" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$AUTO_MERGE" == true ]]; then
             gh pr merge "$pr" --auto --squash --match-head-commit "$head"
           fi
+
+  # Opt in with the repository variable CRATES_IO_PUBLISH. A uiprobe version on the default
+  # branch that crates.io does not have yet is checked here and published by the next job.
+  release:
+    if: github.ref_name == github.event.repository.default_branch && vars.CRATES_IO_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.unpublished }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Look for the version on crates.io
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/uiprobe/Cargo.toml", "rb"))["package"]["version"])')
+          # The index lists yanked versions too, and crates.io takes no version number twice.
+          published=$(curl -fsS --retry 3 https://index.crates.io/ui/pr/uiprobe | jq -r .vers)
+          if grep -Fxq "$version" <<< "$published"; then
+            echo "uiprobe $version is already on crates.io."
+          else
+            echo "unpublished=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run project CI on the release
+        if: steps.version.outputs.unpublished != ''
+        run: bash .github/scripts/check.sh
+
+  publish:
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    # The crates.io token is a secret of this environment, so no other job or workflow gets it,
+    # and the environment's rules (default branch only, a required reviewer if wanted) apply
+    # before this job starts.
+    environment: crates-io
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The release job built and tested this package without the token. `--no-verify` keeps
+      # build scripts and proc macros from running while the token is in the environment.
+      - name: Publish uiprobe ${{ needs.release.outputs.version }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p uiprobe --locked --no-verify

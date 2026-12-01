@@ -763,7 +763,8 @@ The **Upgrade Slint** GitHub Actions workflow checks crates.io daily for a newer
 minor, the workflow proposes `0.<minor>.0` of uiprobe. For a Slint patch, it increments
 uiprobe's patch version. It opens a pull request after the repository checks pass. If a newer
 Slint release breaks the harness, the failed run in **Actions** shows which check needs a fix.
-Publishing to crates.io is a separate manual step after the merge.
+Publishing to crates.io is a manual step after the merge unless the workflow is set up to
+publish, as described at the end of this section.
 
 By default, a maintainer merges the PR. Enable **Allow GitHub Actions to create and approve
 pull requests** under **Settings → Actions → General → Workflow permissions** so the built-in
@@ -779,6 +780,23 @@ For unattended merges, configure the repository as follows.
    containing a fine-grained personal access token restricted to this repository with
    **Contents** and **Pull requests** read/write access. This lets PR checks start automatically.
    Set the repository variable `SLINT_UPGRADE_AUTO_MERGE` to `true`.
+
+To let the workflow publish, set the repository variable `CRATES_IO_PUBLISH` to `true`. Every
+run on the default branch (daily, on demand and after each push) then compares the `uiprobe`
+version there with crates.io. A version crates.io does not have yet goes through the repository
+checks and is published. That covers a merged upgrade and a version you pushed yourself.
+`uiprobe-hooks` is not published by the workflow. A merge made with the built-in token starts
+no run, so the next daily run publishes it.
+
+The publishing job reads the token from an environment, so no other job or workflow can use it.
+
+1. On crates.io, create an API token with the `publish-update` scope only, restricted to the
+   crate `uiprobe`, with an expiry date.
+2. Under **Settings → Environments**, create the environment `crates-io` and limit its
+   deployment branches to the default branch. Add the token as the environment secret
+   `CARGO_REGISTRY_TOKEN`.
+3. Optionally add yourself as a required reviewer of the environment. Each release then waits
+   for your approval, and later runs of the workflow queue behind a release that is waiting.
 
 ## License
 
